@@ -110,6 +110,7 @@ class MainActivity : ComponentActivity() {
         menu.addView(row)
         menu.addView(bigButton("🎬  Duplicate videos", BLUE) { scan(Kind.VIDEO, false) })
         menu.addView(bigButton("📄  Duplicate files (downloads, docs, music…)", BLUE) { scan(Kind.FILE, false) })
+        menu.addView(bigButton("🧹  Clean app cache", BLUE) { startActivity(Intent(this, CacheActivity::class.java)) })
         menu.addView(bigButton("♻  Trash — restore things", GREEN) { openTrash() })
         menu.addView(text(
             "Tip: tap a picture to tick it. Press and hold to open it full size.\n" +

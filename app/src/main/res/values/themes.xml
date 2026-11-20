@@ -7,4 +7,5 @@
         <item name="android:textColorPrimary">#FFFFFF</item>
         <item name="android:textColorSecondary">#FFFFFF</item>
     </style>
+    <string name="cache_service_desc">Lets Personal Cleaner press "Clear cache" in Settings for the apps you pick. It only runs when you start a cleaning run in the app, only touches the Settings app, and never presses "Clear storage". It reads nothing else.</string>
 </resources>
