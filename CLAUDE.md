@@ -19,6 +19,9 @@ Personal Cleaner: Raven's own Android duplicate photo/file finder app (APK).
 Push to `main` → GitHub Actions runs the tests and builds the APK, then puts it on the **"latest" release** (Releases → latest → download the APK on the phone).
 Run `python3 .github/basic_checks.py` before pushing.
 
+## Signing (2026-12-10)
+The release key is encrypted at `signing/release.keystore.enc`. Actions unlocks it with the `SIGNING_PASS` secret. Never commit a keystore or write a password in the code; `.github/security_check.py` fails the build if you do. See SECURITY.md.
+
 ## Done
 - See README / blueprint files.
 

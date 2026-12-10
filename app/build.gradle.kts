@@ -14,10 +14,12 @@ android {
     }
     signingConfigs {
         create("release") {
+            // The key is unlocked in GitHub Actions from signing/release.keystore.enc
+            // with the SIGNING_PASS secret. No password lives in the code.
             storeFile = file("release.keystore")
-            storePassword = "pcleaner2026"
+            storePassword = System.getenv("SIGNING_PASS")
             keyAlias = "personalcleaner"
-            keyPassword = "pcleaner2026"
+            keyPassword = System.getenv("SIGNING_PASS")
         }
     }
     buildTypes {

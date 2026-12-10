@@ -4,3 +4,7 @@ app/build/
 local.properties
 
 .idea/
+
+# Signing keys are never committed (encrypted copy lives in signing/)
+*.keystore
+*.jks

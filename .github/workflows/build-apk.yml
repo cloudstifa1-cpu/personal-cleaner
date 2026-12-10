@@ -34,8 +34,20 @@ jobs:
       - name: Basic checks (code parses, links, JSON)
         run: python3 .github/basic_checks.py
 
+      - name: Security checks (no keys or passwords in the repo)
+        run: python3 .github/security_check.py
+
+      - name: Unlock the signing key
+        env:
+          SIGNING_PASS: ${{ secrets.SIGNING_PASS }}
+        run: |
+          if [ -z "$SIGNING_PASS" ]; then echo "::error::Add the SIGNING_PASS secret (Settings > Secrets and variables > Actions)"; exit 1; fi
+          openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in signing/release.keystore.enc -out app/release.keystore -pass env:SIGNING_PASS
+
       - name: Build APK
         working-directory: .
+        env:
+          SIGNING_PASS: ${{ secrets.SIGNING_PASS }}
         run: gradle --no-daemon testDebugUnitTest assembleRelease
 
       - name: Put APK on the "latest" release
