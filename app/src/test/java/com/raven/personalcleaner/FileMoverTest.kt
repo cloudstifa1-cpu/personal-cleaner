@@ -56,6 +56,7 @@ class FileMoverTest {
 
     @Test fun ourFoldersAreSkippedWhenScanning() {
         assertTrue(FileMover.isOurs("/x/Download/PersonalCleaner Trash/a")); assertTrue(FileMover.isOurs("/x/Download/PersonalCleaner Copies/Music/a"))
+        assertTrue(FileMover.isOurs("/x/Download/PDF Editor Trash/a"))
         assertFalse(FileMover.isOurs("/x/Download/a"))
     }
 

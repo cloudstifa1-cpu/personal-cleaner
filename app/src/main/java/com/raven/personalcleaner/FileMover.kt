@@ -91,6 +91,6 @@ class FileMover(downloads: File, private val ledger: File, private val moved: (L
     companion object {
         const val TRASH = "PersonalCleaner Trash"
         const val COPIES = "PersonalCleaner Copies"
-        fun isOurs(path: String) = path.contains("/$TRASH/") || path.contains("/$COPIES/")
+        fun isOurs(path: String) = listOf(TRASH, COPIES, "PDF Editor Trash", "PDF Editor Copies").any { path.contains("/$it/") } // the PDF Editor has its own trash
     }
 }
