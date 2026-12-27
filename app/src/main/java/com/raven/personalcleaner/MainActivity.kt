@@ -3,12 +3,10 @@ package com.raven.personalcleaner
 import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.app.PendingIntent
 import android.content.ContentUris
-import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
-import android.graphics.Color
-import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.media.MediaScannerConnection
 import android.net.Uri
@@ -38,37 +36,50 @@ import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
 
 class MainActivity : ComponentActivity() {
 
-    private val YELLOW = Color.parseColor("#FFD54F")
-    private val BLUE = Color.parseColor("#1565C0")
-    private val RED = Color.parseColor("#C62828")
-    private val GREEN = Color.parseColor("#2E7D32")
-    private val PANEL = Color.parseColor("#1A1A1A")
+    /** FOUND = scan results, SORTED = copies already moved to folders, TRASH = the trash. */
+    enum class Mode { FOUND, SORTED, TRASH }
 
     private lateinit var menuPanel: View
     private lateinit var busyPanel: View
     private lateinit var busyText: TextView
     private lateinit var resultsPanel: View
     private lateinit var summary: TextView
-    private lateinit var actionBtn: Button
+    private lateinit var leftBtn: Button
+    private lateinit var rightBtn: Button
     private lateinit var list: RecyclerView
-    private lateinit var strictBtns: List<Button>
+    private lateinit var levelBtns: List<Button>
+    private lateinit var levelHint: TextView
+    private lateinit var sortBtns: List<Button>
 
-    private var strictness = 6
+    private var level = Level.EXACT
+    private var sortBy = SortBy.NEWEST
     private var groups: MutableList<Group> = ArrayList()
-    private var trashMode = false
+    private var mode = Mode.FOUND
     private var pendingMedia: List<Item> = emptyList()
-    private var pendingKind: Kind? = null
+    private var pendingWord = ""
     private var pendingAction: (() -> Unit)? = null
+    private var work: Job? = null
 
-    private val thumbs = object : LruCache<Long, Bitmap>((Runtime.getRuntime().maxMemory() / 1024 / 8).toInt()) {
-        override fun sizeOf(key: Long, value: Bitmap) = value.byteCount / 1024
+    private val mover by lazy {
+        FileMover(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), File(filesDir, "file_trash.txt")) { files ->
+            MediaScannerConnection.scanFile(applicationContext, files.map { it.absolutePath }.toTypedArray(), null, null)
+        }
     }
+
+    private val thumbs = object : LruCache<String, Bitmap>((Runtime.getRuntime().maxMemory() / 1024 / 8).toInt()) {
+        override fun sizeOf(key: String, value: Bitmap) = value.byteCount / 1024
+    }
+    private val twoAtATime = Semaphore(2) // drawing many documents at once would fill a small phone's memory
 
     private val permLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { res ->
         if (res.values.all { it }) pendingAction?.invoke()
@@ -76,11 +87,11 @@ class MainActivity : ComponentActivity() {
         pendingAction = null
     }
 
-    private val trashLauncher = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
+    private val mediaLauncher = registerForActivityResult(ActivityResultContracts.StartIntentSenderForResult()) { r ->
         if (r.resultCode == Activity.RESULT_OK) {
             removeFromList(pendingMedia)
-            say(if (trashMode) "Restored ${pendingMedia.size} item(s)." else "Moved ${pendingMedia.size} item(s) to trash.")
-        } else say("Nothing was changed.")
+            say("$pendingWord ${pendingMedia.size} item(s).")
+        } else say("The pictures and videos were not changed.")
         pendingMedia = emptyList()
     }
 
@@ -88,34 +99,35 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.BLACK) }
-        root.addView(text("Personal Cleaner", 28f, YELLOW, bold = true).apply { setPadding(dp(16), dp(16), dp(16), dp(4)) })
-        root.addView(text("Finds duplicates. Deletes nothing unless YOU pick it and confirm.", 16f).apply { setPadding(dp(16), 0, dp(16), dp(12)) })
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Ui.BG) }
 
         // Menu
-        val menu = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), 0, dp(16), dp(16)) }
-        menu.addView(bigButton("📷  Exact duplicate photos", BLUE) { scan(Kind.PHOTO, false) })
-        menu.addView(bigButton("🖼  Look-alike photos", BLUE) { scan(Kind.PHOTO, true) })
-        menu.addView(text("How alike must look-alike photos be?", 17f).apply { setPadding(0, dp(8), 0, dp(4)) })
-        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val opts = listOf("Very close" to 3, "Close" to 6, "Loose" to 10)
-        strictBtns = opts.map { (label, v) ->
-            Button(this).apply {
-                text = label; textSize = 16f; isAllCaps = false; setTextColor(Color.WHITE)
-                setOnClickListener { strictness = v; paintStrict() }
-                row.addView(this, LinearLayout.LayoutParams(0, dp(56), 1f).apply { setMargins(dp(3), 0, dp(3), 0) })
+        val menu = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(16), dp(16), dp(24)) }
+        menu.addView(text("Personal Cleaner", 30f, bold = true))
+        menu.addView(text("Finds copies. Deletes nothing unless you pick it and say yes.", 16f))
+
+        menu.addView(section("How alike?", Ui.YELLOW))
+        val row = LinearLayout(this)
+        levelBtns = Level.values().map { l ->
+            Ui.solid(this, l.label, Ui.PANEL, 14f) { level = l; paintLevel() }.also {
+                it.setPadding(0, 0, 0, 0)
+                row.addView(it, LinearLayout.LayoutParams(0, dp(56), if (l == Level.VERY_CLOSE) 1.35f else 1f).apply { setMargins(dp(2), 0, dp(2), 0) })
             }
         }
-        paintStrict()
         menu.addView(row)
-        menu.addView(bigButton("🎬  Duplicate videos", BLUE) { scan(Kind.VIDEO, false) })
-        menu.addView(bigButton("📄  Duplicate files (downloads, docs, music…)", BLUE) { scan(Kind.FILE, false) })
-        menu.addView(bigButton("🧹  Clean app cache", BLUE) { startActivity(Intent(this, CacheActivity::class.java)) })
-        menu.addView(bigButton("♻  Trash — restore things", GREEN) { openTrash() })
-        menu.addView(text(
-            "Tip: tap a picture to tick it. Press and hold to open it full size.\n" +
-                "Photos and videos go to the phone's trash for 30 days. Other files go to the folder Download/${Scanner.TRASH_DIR_NAME}.",
-            15f).apply { setPadding(0, dp(16), 0, 0) })
+        levelHint = text("", 16f).apply { setPadding(dp(2), dp(8), 0, 0); minLines = 3 }
+        menu.addView(levelHint)
+        paintLevel()
+
+        menu.addView(section("Find copies in", Ui.BLUE))
+        val kinds = Kind.values().map { k -> Ui.tile(this, k.label, k.color, 18f) { scan(k) } }
+        kinds.chunked(2).forEach { pair -> menu.addView(pairRow(pair)) }
+
+        menu.addView(section("Clean up", Ui.GREEN))
+        menu.addView(pairRow(listOf(
+            Ui.tile(this, "Sorted copies", Ui.PURPLE, 18f) { openSorted() },
+            Ui.tile(this, "Trash", Ui.ORANGE, 18f) { openTrash() })))
+        menu.addView(pairRow(listOf(Ui.tile(this, "Clear app cache", Ui.GREEN, 18f) { startActivity(Intent(this, CacheActivity::class.java)) })))
         menuPanel = ScrollView(this).apply { addView(menu) }
         root.addView(menuPanel, LinearLayout.LayoutParams(-1, 0, 1f))
 
@@ -125,65 +137,106 @@ class MainActivity : ComponentActivity() {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; visibility = View.GONE
             addView(ProgressBar(context).apply { isIndeterminate = true })
             addView(busyText)
+            addView(Ui.tile(context, "Stop", Ui.ORANGE, 18f) { stopWork() }, LinearLayout.LayoutParams(dp(140), dp(56)))
         }
         root.addView(busyPanel, LinearLayout.LayoutParams(-1, 0, 1f))
 
         // Results
         val res = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; visibility = View.GONE }
-        val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(8), 0, dp(8), dp(4)) }
-        top.addView(smallButton("◀ Back", PANEL) { showMenu() })
-        summary = text("", 16f).apply { setPadding(dp(10), 0, 0, 0) }
+        val top = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(8), dp(8), dp(8), dp(6)) }
+        top.addView(Ui.tile(this, "Back", Ui.YELLOW, 16f) { showMenu() }, LinearLayout.LayoutParams(dp(84), dp(50)))
+        summary = text("", 17f, bold = true).apply { setPadding(dp(12), 0, 0, 0) }
         top.addView(summary, LinearLayout.LayoutParams(0, -2, 1f))
         res.addView(top)
+        val sorts = LinearLayout(this).apply { setPadding(dp(6), 0, dp(6), dp(4)) }
+        sortBtns = SortBy.values().map { s ->
+            Ui.solid(this, s.label, Ui.PANEL, 14f) { sortBy = s; paintSort(); groups = Sorting.apply(groups, s, mode == Mode.FOUND); refresh(); list.scrollToPosition(0) }.also {
+                it.setPadding(0, 0, 0, 0)
+                sorts.addView(it, LinearLayout.LayoutParams(0, dp(48), 1f).apply { setMargins(dp(2), 0, dp(2), 0) })
+            }
+        }
+        res.addView(sorts)
         list = RecyclerView(this).apply {
             setPadding(dp(4), 0, dp(4), 0)
-            val glm = GridLayoutManager(context, 3)
-            glm.spanSizeLookup = object : GridLayoutManager.SpanSizeLookup() {
-                override fun getSpanSize(p: Int) = if (this@MainActivity.adapter.rows[p] is Row.Header) 3 else 1
+            layoutManager = GridLayoutManager(context, 6).also { glm ->
+                glm.spanSizeLookup = object : GridLayoutManager.SpanSizeLookup() {
+                    override fun getSpanSize(p: Int) = when (val r = this@MainActivity.adapter.rows[p]) {
+                        is Row.Header -> 6
+                        is Row.Tile -> if (r.item.kind == Kind.PHOTO || r.item.kind == Kind.VIDEO) 2 else 3 // documents get bigger pages
+                    }
+                }
             }
-            layoutManager = glm
             adapter = this@MainActivity.adapter
         }
         res.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
-        actionBtn = bigButton("", RED) { onAction() }
-        res.addView(actionBtn, LinearLayout.LayoutParams(-1, dp(68)).apply { setMargins(dp(12), dp(6), dp(12), dp(12)) })
+        val bottom = LinearLayout(this).apply { isBaselineAligned = false; setPadding(dp(8), dp(6), dp(8), dp(10)) }
+        leftBtn = Ui.solid(this, "", Ui.PURPLE, 16f) { onLeft() }
+        rightBtn = Ui.solid(this, "", Ui.ORANGE, 16f) { onRight() }
+        bottom.addView(leftBtn, LinearLayout.LayoutParams(0, dp(66), 1f).apply { setMargins(0, 0, dp(8), 0) })
+        bottom.addView(rightBtn, LinearLayout.LayoutParams(0, dp(66), 1f))
+        res.addView(bottom)
         resultsPanel = res
         root.addView(resultsPanel, LinearLayout.LayoutParams(-1, 0, 1f))
+        paintSort()
 
         setContentView(root)
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
-                if (menuPanel.visibility == View.VISIBLE) finish() else if (busyPanel.visibility != View.VISIBLE) showMenu()
+                if (menuPanel.visibility == View.VISIBLE) finish() else if (busyPanel.visibility == View.VISIBLE) stopWork() else showMenu()
             }
         })
     }
 
-    private fun paintStrict() {
-        val vals = listOf(3, 6, 10)
-        strictBtns.forEachIndexed { i, b -> b.background = round(if (vals[i] == strictness) YELLOW else PANEL)
-            b.setTextColor(if (vals[i] == strictness) Color.BLACK else Color.WHITE) }
+    private fun section(s: String, color: Int) = text(s, 19f, color, bold = true).apply { setPadding(0, dp(20), 0, dp(8)) }
+
+    private fun pairRow(btns: List<View>) = LinearLayout(this).apply {
+        btns.forEachIndexed { i, b ->
+            addView(b, LinearLayout.LayoutParams(0, dp(64), 1f).apply { setMargins(if (i > 0) dp(8) else 0, 0, 0, dp(8)) })
+        }
     }
+
+    private fun paintLevel() {
+        levelBtns.forEachIndexed { i, b -> Ui.fill(b, if (Level.values()[i] == level) Ui.YELLOW else Ui.PANEL) }
+        levelHint.text = level.hint
+    }
+
+    private fun paintSort() = sortBtns.forEachIndexed { i, b -> Ui.fill(b, if (SortBy.values()[i] == sortBy) Ui.YELLOW else Ui.PANEL) }
 
     private fun showMenu() { menuPanel.visibility = View.VISIBLE; busyPanel.visibility = View.GONE; resultsPanel.visibility = View.GONE }
     private fun showBusy(msg: String) { menuPanel.visibility = View.GONE; busyPanel.visibility = View.VISIBLE; resultsPanel.visibility = View.GONE; busyText.text = msg }
-    private fun showResults() { menuPanel.visibility = View.GONE; busyPanel.visibility = View.GONE; resultsPanel.visibility = View.VISIBLE; refresh() }
+
+    internal fun showGroups(found: List<Group>, m: Mode) {
+        mode = m
+        groups = Sorting.apply(found, sortBy, m == Mode.FOUND)
+        menuPanel.visibility = View.GONE; busyPanel.visibility = View.GONE; resultsPanel.visibility = View.VISIBLE
+        refresh(); list.scrollToPosition(0)
+    }
+
+    private var canStop = true
+    private fun stopWork() {
+        if (!canStop) { say("Almost done moving files. One moment."); return }
+        work?.cancel(); showMenu(); say("Stopped.")
+    }
 
     // ---------------- Permissions ----------------
 
+    private fun allFiles() = Environment.isExternalStorageManager()
+
+    private fun askAllFiles(why: String) {
+        AlertDialog.Builder(this)
+            .setTitle("Allow access to all files")
+            .setMessage("$why Android needs you to switch on \"Allow access to manage all files\" for Personal Cleaner. Then come back and tap the button again.")
+            .setPositiveButton("Open setting") { _, _ ->
+                try {
+                    startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName")))
+                } catch (e: Exception) { startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) }
+            }
+            .setNegativeButton("Cancel", null).show()
+    }
+
     private fun withAccess(kind: Kind, action: () -> Unit) {
-        if (kind == Kind.FILE) {
-            if (Environment.isExternalStorageManager()) { action(); return }
-            AlertDialog.Builder(this)
-                .setTitle("Allow access to all files")
-                .setMessage("To find duplicate documents, downloads and music, Android needs you to switch on \"Allow access to manage all files\" for Personal Cleaner. Then come back and tap the button again.")
-                .setPositiveButton("Open setting") { _, _ ->
-                    try {
-                        startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName")))
-                    } catch (e: Exception) { startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) }
-                }
-                .setNegativeButton("Cancel", null).show()
-            return
-        }
+        if (allFiles()) { action(); return }
+        if (kind != Kind.PHOTO && kind != Kind.VIDEO) { askAllFiles("To find copies of documents, music and downloads,"); return }
         val perms = if (Build.VERSION.SDK_INT >= 33)
             arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO)
         else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
@@ -193,31 +246,47 @@ class MainActivity : ComponentActivity() {
 
     // ---------------- Scanning ----------------
 
-    private fun scan(kind: Kind, lookAlike: Boolean) = withAccess(kind) {
-        trashMode = false
+    private fun scan(kind: Kind) = withAccess(kind) {
         showBusy("Getting your list…")
-        val strict = strictness
-        lifecycleScope.launch {
+        if (kind == Kind.OTHER && level != Level.EXACT) say("Other files are always matched exactly.")
+        val l = level
+        work = lifecycleScope.launch {
+            val job = coroutineContext
             val found = withContext(Dispatchers.IO) {
-                val s = Scanner(contentResolver) { msg -> runOnUiThread { busyText.text = msg } }
+                val s = Scanner(contentResolver) { msg -> job.ensureActive(); runOnUiThread { busyText.text = msg } }
                 val items = s.load(kind)
-                runOnUiThread { busyText.text = "Found ${items.size} items. Checking…" }
-                if (lookAlike) s.lookAlikes(items, strict) else s.exactDuplicates(items)
+                runOnUiThread { busyText.text = "Found ${items.size} ${kind.label.lowercase()}. Checking…" }
+                s.find(kind, items, l)
             }
-            groups = found.toMutableList()
-            if (groups.isEmpty()) { showMenu(); say("No duplicates found. 👍") } else showResults()
+            if (found.isEmpty()) { showMenu(); say("No copies found in ${kind.label.lowercase()}.") } else showGroups(found, Mode.FOUND)
         }
     }
 
     private fun openTrash() = withAccess(Kind.PHOTO) {
-        trashMode = true
         showBusy("Opening trash…")
-        lifecycleScope.launch {
+        work = lifecycleScope.launch {
             val items = withContext(Dispatchers.IO) { loadTrash() }
-            groups = if (items.isEmpty()) ArrayList() else mutableListOf(Group(items.toMutableList()))
-            if (groups.isEmpty()) { showMenu(); say("Trash is empty.") } else showResults()
+            // One section for each type.
+            val g = Kind.values().mapNotNull { k -> items.filter { it.kind == k }.takeIf { it.isNotEmpty() }?.let { Group(it.toMutableList(), title = k.label) } }
+            if (g.isEmpty()) { showMenu(); say("Trash is empty.") } else showGroups(g, Mode.TRASH)
         }
     }
+
+    private fun openSorted() {
+        if (!allFiles()) { askAllFiles("To use the sorted folders,"); return }
+        showBusy("Opening sorted copies…")
+        work = lifecycleScope.launch {
+            val g = withContext(Dispatchers.IO) {
+                mover.sorted().map { (dir, files) ->
+                    val kind = Kind.values().firstOrNull { it.folder == dir.parentFile?.name } ?: Kind.OTHER
+                    Group(files.map { fileItem(it, kind, dir.name) }.toMutableList(), title = dir.name)
+                }
+            }
+            if (g.isEmpty()) { showMenu(); say("No sorted copies yet. Find copies first, then tap Sort into folders.") } else showGroups(g, Mode.SORTED)
+        }
+    }
+
+    private fun fileItem(f: File, kind: Kind, folder: String) = Item(-1, Uri.fromFile(f), f.name, f.length(), f.lastModified() / 1000, f.absolutePath, folder, kind)
 
     private fun loadTrash(): List<Item> {
         val out = ArrayList<Item>()
@@ -233,97 +302,118 @@ class MainActivity : ComponentActivity() {
                 }
             } catch (_: Exception) { }
         }
-        if (Environment.isExternalStorageManager()) {
-            trashDir().listFiles()?.forEach { f ->
-                if (f.isFile) out.add(Item(-1, Uri.fromFile(f), f.name, f.length(), f.lastModified() / 1000, f.absolutePath, "File trash", Kind.FILE))
-            }
-        }
+        if (allFiles()) mover.trashed().forEach { f -> out.add(fileItem(f, Kind.ofName(f.name), "Cleaner trash")) }
         return out
     }
 
-    // ---------------- Delete / restore ----------------
+    // ---------------- The two bottom buttons ----------------
 
     private fun selected() = groups.flatMap { g -> g.items.filter { it.checked } }
 
-    private fun onAction() {
+    private fun onLeft() {
         val sel = selected()
-        if (sel.isEmpty()) { say(if (trashMode) "Tick what you want back first." else "Tick the copies you want gone first."); return }
-        if (trashMode) { restore(sel); return }
-        val wholeGroups = groups.count { g -> g.items.all { it.checked } }
-        val warn = if (wholeGroups > 0) "\n\n⚠ In $wholeGroups group(s) you ticked EVERY copy, so no copy will be kept." else ""
-        val media = sel.count { it.kind != Kind.FILE }
-        val files = sel.size - media
+        when (mode) {
+            Mode.FOUND -> sortIntoFolders(sel)
+            Mode.SORTED -> if (sel.isEmpty()) say("Tick what you want put back first.") else fileWork(sel, "Put back") { mover.restore(it) }
+            Mode.TRASH -> if (sel.isEmpty()) say("Tick what you want back first.") else {
+                fileWork(sel.filterNot { it.inPhoneTrash }, "Recovered") { mover.restore(it) }
+                media(sel, "Recovered") { MediaStore.createTrashRequest(contentResolver, it, false) }
+            }
+        }
+    }
+
+    private fun onRight() {
+        val sel = selected()
+        if (sel.isEmpty()) { say(if (mode == Mode.FOUND) "Tick the copies you want gone first." else "Tick what you want deleted first."); return }
+        if (mode == Mode.TRASH) {
+            ask("Delete ${sel.size} item(s) forever?", "This frees ${mb(sel.sumOf { it.size })}. It can't be undone.", "Delete forever") {
+                fileWork(sel.filterNot { it.inPhoneTrash }, "Deleted") { mover.deleteForever(it) }
+                media(sel, "Deleted") { MediaStore.createDeleteRequest(contentResolver, it) }
+            }
+            return
+        }
+        val whole = if (mode == Mode.FOUND) groups.count { g -> g.items.all { it.checked } } else 0
+        val warn = if (whole > 0) "\n\nWATCH OUT: in $whole group(s) you ticked EVERY copy, so no copy will be kept." else ""
+        val phone = sel.count { it.inPhoneTrash }
         val where = buildString {
-            if (media > 0) append("\n• $media photo/video(s) go to the phone's trash (kept 30 days, restore from ♻ Trash).")
-            if (files > 0) append("\n• $files file(s) go to Download/${Scanner.TRASH_DIR_NAME}.")
+            append("You can get them back from Trash.")
+            if (phone > 0) append(" The phone empties pictures and videos from its trash after 30 days.")
         }
-        AlertDialog.Builder(this)
-            .setTitle("Remove ${sel.size} item(s)? (${mb(sel.sumOf { it.size })})")
-            .setMessage(where.trim() + warn)
-            .setPositiveButton("Yes, remove") { _, _ -> remove(sel) }
-            .setNegativeButton("Cancel", null).show()
-    }
-
-    private fun remove(sel: List<Item>) {
-        val files = sel.filter { it.kind == Kind.FILE }
-        if (files.isNotEmpty()) {
-            val moved = files.filter { moveToFileTrash(it) }
-            removeFromList(moved)
-            if (moved.size < files.size) say("${files.size - moved.size} file(s) couldn't be moved.")
+        ask("Move ${sel.size} item(s) to trash? (${mb(sel.sumOf { it.size })})", where + warn, "Yes, delete") {
+            fileWork(sel.filterNot { it.inPhoneTrash }, "Moved to trash:") { mover.trash(it) }
+            media(sel, "Moved to trash:") { MediaStore.createTrashRequest(contentResolver, it, true) }
         }
-        val media = sel.filter { it.kind != Kind.FILE }
-        if (media.isNotEmpty()) {
-            pendingMedia = media
-            val pi = MediaStore.createTrashRequest(contentResolver, media.map { it.uri }, true)
-            trashLauncher.launch(IntentSenderRequest.Builder(pi.intentSender).build())
-        } else if (files.isNotEmpty()) say("Moved ${files.size} file(s) to the trash folder.")
     }
 
-    private fun restore(sel: List<Item>) {
-        val files = sel.filter { it.kind == Kind.FILE }
-        val back = files.filter { restoreFile(it) }
-        removeFromList(back)
-        val media = sel.filter { it.kind != Kind.FILE }
-        if (media.isNotEmpty()) {
-            pendingMedia = media
-            val pi = MediaStore.createTrashRequest(contentResolver, media.map { it.uri }, false)
-            trashLauncher.launch(IntentSenderRequest.Builder(pi.intentSender).build())
-        } else say("Restored ${back.size} file(s).")
+    /** Ticked copies, or every extra copy when nothing is ticked, go to numbered folders. The kept copy stays where it is. */
+    internal fun toSort(): List<Pair<Kind, List<Item>>> {
+        val any = selected().isNotEmpty()
+        return groups.mapNotNull { g ->
+            val pick = (if (any) g.items.filter { it.checked } else g.extras()).filter { it.path != null }
+            if (pick.isEmpty()) null else pick[0].kind to pick
+        }
     }
 
-    private fun trashDir() = File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), Scanner.TRASH_DIR_NAME).apply { mkdirs() }
-    private fun ledger() = File(filesDir, "file_trash.txt")
-
-    private fun moveToFileTrash(it: Item): Boolean {
-        val src = File(it.path ?: return false)
-        if (!src.exists()) return false
-        var dest = File(trashDir(), src.name)
-        var n = 1
-        while (dest.exists()) dest = File(trashDir(), "${n++}_${src.name}")
-        if (!src.renameTo(dest)) return false
-        ledger().appendText("${dest.absolutePath}\t${src.absolutePath}\n")
-        MediaScannerConnection.scanFile(this, arrayOf(src.absolutePath, dest.absolutePath), null, null)
-        return true
+    private fun sortIntoFolders(sel: List<Item>) {
+        if (!allFiles()) { askAllFiles("To move copies into folders,"); return }
+        val plan = toSort()
+        if (plan.isEmpty()) return
+        val n = plan.sumOf { it.second.size }
+        val every = groups.count { g -> g.items.all { it.checked } }
+        ask("Sort $n copies into ${plan.size} folder(s)?",
+            (if (sel.isEmpty()) "The copy marked KEEP in each group stays where it is. The others move" else "The copies you ticked move") +
+                " to folders like \"${plan[0].first.folder} Duplicate 1\". Nothing is deleted. Look them over in Sorted copies." +
+                (if (every > 0) "\n\nIn $every group(s) you ticked every copy, so all of them will move." else ""), "Sort them") {
+            busyWork("Sorting copies into folders…") {
+                val gone = HashSet<Item>()
+                for ((kind, items) in plan) {
+                    val moved = mover.sortInto(kind.folder, items.map { File(it.path!!) }).toSet()
+                    gone.addAll(items.filter { File(it.path!!) in moved })
+                }
+                gone.toList() to "Sorted ${gone.size} copies. Find them in Sorted copies." + if (gone.size < n) " ${n - gone.size} couldn't be moved." else ""
+            }
+        }
     }
 
-    private fun restoreFile(it: Item): Boolean {
-        val src = File(it.path ?: return false)
-        val lines = if (ledger().exists()) ledger().readLines() else emptyList()
-        val orig = lines.lastOrNull { l -> l.startsWith(src.absolutePath + "\t") }?.substringAfter("\t")
-        val dest = File(orig ?: File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), src.name).absolutePath)
-        if (dest.exists()) return false
-        dest.parentFile?.mkdirs()
-        if (!src.renameTo(dest)) return false
-        ledger().writeText(lines.filterNot { l -> l.startsWith(src.absolutePath + "\t") }.joinToString("") { "$it\n" })
-        MediaScannerConnection.scanFile(this, arrayOf(dest.absolutePath, src.absolutePath), null, null)
-        return true
+    private fun ask(title: String, msg: String, yes: String, go: () -> Unit) {
+        AlertDialog.Builder(this).setTitle(title).setMessage(msg).setPositiveButton(yes) { _, _ -> go() }.setNegativeButton("Cancel", null).show()
+    }
+
+    /** Moves files off the main thread so the screen doesn't freeze. */
+    private fun busyWork(msg: String, run: () -> Pair<List<Item>, String>) {
+        showBusy(msg); canStop = false
+        work = lifecycleScope.launch {
+            try {
+                val (gone, note) = withContext(Dispatchers.IO) { run() }
+                busyPanel.visibility = View.GONE; resultsPanel.visibility = View.VISIBLE
+                removeFromList(gone); say(note)
+            } catch (e: Exception) {
+                busyPanel.visibility = View.GONE; resultsPanel.visibility = View.VISIBLE
+                say("Something went wrong moving files. Scan again to see where things are.")
+            } finally { canStop = true }
+        }
+    }
+
+    private fun fileWork(items: List<Item>, word: String, one: (File) -> Boolean) {
+        if (items.isEmpty()) return
+        busyWork("Working…") {
+            val done = items.filter { it.path != null && one(File(it.path)) }
+            done to "$word ${done.size} item(s)." + if (done.size < items.size) " ${items.size - done.size} couldn't be changed." else ""
+        }
+    }
+
+    private fun media(sel: List<Item>, word: String, request: (List<Uri>) -> PendingIntent) {
+        val m = sel.filter { it.inPhoneTrash }.take(1000)
+        if (m.isEmpty()) return
+        pendingMedia = m; pendingWord = word
+        mediaLauncher.launch(IntentSenderRequest.Builder(request(m.map { it.uri }).intentSender).build())
     }
 
     private fun removeFromList(gone: List<Item>) {
         if (gone.isEmpty()) return
         val set = gone.toHashSet()
         groups.forEach { g -> g.items.removeAll { it in set } }
-        groups.removeAll { g -> g.items.size < (if (trashMode) 1 else 2) }
+        groups.removeAll { g -> g.items.size < (if (mode == Mode.FOUND) 2 else 1) }
         if (groups.isEmpty()) showMenu() else refresh()
     }
 
@@ -331,14 +421,14 @@ class MainActivity : ComponentActivity() {
 
     sealed class Row {
         class Header(val g: Group, val n: Int) : Row()
-        class Tile(val g: Group, val item: Item, val best: Boolean) : Row()
+        class Tile(val item: Item, val keep: Boolean) : Row()
     }
 
     private fun refresh() {
         val rows = ArrayList<Row>()
         groups.forEachIndexed { i, g ->
             rows.add(Row.Header(g, i + 1))
-            g.items.forEachIndexed { j, it -> rows.add(Row.Tile(g, it, j == 0 && !trashMode)) }
+            g.items.forEach { rows.add(Row.Tile(it, it === g.keep && mode == Mode.FOUND)) }
         }
         adapter.rows = rows
         adapter.notifyDataSetChanged()
@@ -347,14 +437,25 @@ class MainActivity : ComponentActivity() {
 
     private fun updateBar() {
         val sel = selected()
-        if (trashMode) {
-            summary.text = "Trash: ${groups.sumOf { it.items.size }} item(s)"
-            actionBtn.text = "Restore ${sel.size} selected"
-            actionBtn.background = round(GREEN)
-        } else {
-            summary.text = "${groups.size} group(s) of duplicates"
-            actionBtn.text = "Remove ${sel.size} selected (${mb(sel.sumOf { it.size })})"
-            actionBtn.background = round(RED)
+        val n = groups.sumOf { it.items.size }
+        val size = if (sel.isEmpty()) "" else "\n${mb(sel.sumOf { it.size })}"
+        when (mode) {
+            Mode.FOUND -> {
+                summary.text = "${groups.size} group(s) of copies"
+                leftBtn.text = if (sel.isEmpty()) "Sort all copies\ninto folders" else "Sort ${sel.size} ticked\ninto folders"
+                rightBtn.text = "Delete ${sel.size} ticked$size"
+                Ui.fill(leftBtn, Ui.PURPLE)
+            }
+            Mode.SORTED -> {
+                summary.text = "Sorted copies: $n"
+                leftBtn.text = "Put back ${sel.size}"; rightBtn.text = "Delete ${sel.size} ticked$size"
+                Ui.fill(leftBtn, Ui.GREEN)
+            }
+            Mode.TRASH -> {
+                summary.text = "Trash: $n item(s)"
+                leftBtn.text = "Recover ${sel.size}"; rightBtn.text = "Delete ${sel.size} forever$size"
+                Ui.fill(leftBtn, Ui.GREEN)
+            }
         }
     }
 
@@ -363,10 +464,13 @@ class MainActivity : ComponentActivity() {
     inner class Adapter : RecyclerView.Adapter<RecyclerView.ViewHolder>() {
         var rows: List<Row> = emptyList()
         override fun getItemCount() = rows.size
-        override fun getItemViewType(p: Int) = if (rows[p] is Row.Header) 0 else 1
+        override fun getItemViewType(p: Int) = when (val r = rows[p]) {
+            is Row.Header -> 0
+            is Row.Tile -> if (r.item.kind == Kind.PHOTO || r.item.kind == Kind.VIDEO) 1 else 2
+        }
 
         override fun onCreateViewHolder(parent: ViewGroup, type: Int): RecyclerView.ViewHolder =
-            if (type == 0) HeaderVH(LinearLayout(parent.context)) else TileVH(LinearLayout(parent.context))
+            if (type == 0) HeaderVH(LinearLayout(parent.context)) else TileVH(LinearLayout(parent.context), page = type == 2)
 
         override fun onBindViewHolder(h: RecyclerView.ViewHolder, p: Int) {
             when (val r = rows[p]) {
@@ -377,115 +481,124 @@ class MainActivity : ComponentActivity() {
     }
 
     inner class HeaderVH(val box: LinearLayout) : RecyclerView.ViewHolder(box) {
-        val title = text("", 17f, YELLOW, bold = true)
-        val pick = smallButton("Tick extras (keep biggest)", BLUE) {}
-        val clear = smallButton("Untick all", PANEL) {}
+        val title = text("", 18f, Ui.YELLOW, bold = true)
+        val sub = text("", 15f)
+        val pick = Ui.tile(this@MainActivity, "", Ui.BLUE, 15f) {}
+        val clear = Ui.tile(this@MainActivity, "Untick all", Ui.LINE, 15f) {}
         init {
             box.orientation = LinearLayout.VERTICAL
-            box.setPadding(dp(8), dp(14), dp(8), dp(4))
+            box.setPadding(dp(8), dp(16), dp(8), dp(6))
             box.layoutParams = RecyclerView.LayoutParams(-1, -2)
-            box.addView(title)
-            val r = LinearLayout(box.context).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(6), 0, 0) }
-            r.addView(pick, LinearLayout.LayoutParams(0, dp(52), 1.4f).apply { setMargins(0, 0, dp(6), 0) })
-            r.addView(clear, LinearLayout.LayoutParams(0, dp(52), 1f))
+            box.addView(title); box.addView(sub)
+            val r = LinearLayout(box.context).apply { setPadding(0, dp(6), 0, 0) }
+            r.addView(pick, LinearLayout.LayoutParams(0, dp(50), 1.3f).apply { setMargins(0, 0, dp(8), 0) })
+            r.addView(clear, LinearLayout.LayoutParams(0, dp(50), 1f))
             box.addView(r)
         }
         fun bind(r: Row.Header) {
             val g = r.g
-            if (trashMode) {
-                title.text = "Items in trash — tick to restore"
+            if (mode == Mode.FOUND) {
+                title.text = "${g.items[0].kind.label} ${r.n}: ${g.items.size} copies"
+                sub.text = listOfNotNull(g.title, "extras use ${mb(g.extras().sumOf { it.size })}").joinToString(" · ")
+                pick.text = "Tick the extras"
+                pick.setOnClickListener { g.items.forEach { it.checked = it !== g.keep }; refresh() }
+            } else {
+                title.text = g.title
+                sub.text = "${g.items.size} item(s) · ${mb(g.items.sumOf { it.size })}"
                 pick.text = "Tick all"
                 pick.setOnClickListener { g.items.forEach { it.checked = true }; refresh() }
-            } else {
-                title.text = "Group ${r.n} · ${g.items.size} copies · extras use ${mb(g.items.drop(1).sumOf { it.size })}"
-                pick.text = "Tick extras (keep biggest)"
-                pick.setOnClickListener { g.items.forEachIndexed { i, it -> it.checked = i > 0 }; refresh() }
             }
             clear.setOnClickListener { g.items.forEach { it.checked = false }; refresh() }
         }
     }
 
-    inner class TileVH(val box: LinearLayout) : RecyclerView.ViewHolder(box) {
+    inner class TileVH(val box: LinearLayout, private val page: Boolean) : RecyclerView.ViewHolder(box) {
         val frame = FrameLayout(box.context)
         val img = object : ImageView(box.context) {
-            override fun onMeasure(w: Int, h: Int) = super.onMeasure(w, w)
-        }.apply { scaleType = ImageView.ScaleType.CENTER_CROP; setBackgroundColor(PANEL) }
-        val ext = text("", 16f, Color.WHITE, bold = true).apply { gravity = Gravity.CENTER }
-        val check = text("", 22f, Color.BLACK, bold = true).apply { gravity = Gravity.CENTER }
-        val tag = text("BIGGEST", 12f, Color.BLACK, bold = true).apply { setPadding(dp(4), dp(1), dp(4), dp(1)); background = round(YELLOW) }
-        val label = text("", 13f).apply { maxLines = 2 }
+            override fun onMeasure(w: Int, h: Int) = super.onMeasure(w,
+                if (page) MeasureSpec.makeMeasureSpec(MeasureSpec.getSize(w) * 13 / 10, MeasureSpec.EXACTLY) else w)
+        }.apply { scaleType = ImageView.ScaleType.CENTER_CROP; setBackgroundColor(Ui.PANEL) }
+        val ext = text("", 18f, bold = true).apply { gravity = Gravity.CENTER }
+        val check = text("", 22f, Ui.INK, bold = true).apply { gravity = Gravity.CENTER }
+        val tag = text("KEEP", 13f, Ui.INK, bold = true).apply { setPadding(dp(8), dp(2), dp(8), dp(2)); background = Ui.round(context, Ui.GREEN, 6) }
+        val label = text("", 14f).apply { maxLines = 4 }
+        val view = Ui.tile(this@MainActivity, "View", Ui.BLUE, 15f) {}
         init {
             box.orientation = LinearLayout.VERTICAL
-            box.setPadding(dp(3), dp(3), dp(3), dp(6))
+            box.setPadding(dp(4), dp(4), dp(4), dp(8))
             box.layoutParams = RecyclerView.LayoutParams(-1, -2)
             frame.addView(img, FrameLayout.LayoutParams(-1, -2))
             frame.addView(ext, FrameLayout.LayoutParams(-1, -1))
-            frame.addView(check, FrameLayout.LayoutParams(dp(40), dp(40), Gravity.TOP or Gravity.END).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) })
-            frame.addView(tag, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.START).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) })
+            frame.addView(check, FrameLayout.LayoutParams(dp(42), dp(42), Gravity.TOP or Gravity.END).apply { setMargins(dp(6), dp(6), dp(6), dp(6)) })
+            frame.addView(tag, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.START).apply { setMargins(dp(6), dp(6), dp(6), dp(6)) })
             box.addView(frame)
             box.addView(label)
+            box.addView(view, LinearLayout.LayoutParams(-1, dp(46)).apply { setMargins(0, dp(4), 0, 0) })
         }
         fun bind(r: Row.Tile) {
             val it = r.item
-            label.text = "${mb(it.size)} · ${it.folder.trimEnd('/').ifEmpty { "Main" }}\n${it.name}"
-            tag.visibility = if (r.best) View.VISIBLE else View.GONE
+            val day = android.text.format.DateFormat.getMediumDateFormat(this@MainActivity).format(it.date * 1000)
+            label.text = "${it.name}\n$day · ${mb(it.size)}\n${it.folder.trimEnd('/').ifEmpty { "Main" }}"
+            tag.visibility = if (r.keep) View.VISIBLE else View.GONE
             paintCheck(it)
+            frame.contentDescription = it.name
             frame.setOnClickListener { _ -> it.checked = !it.checked; paintCheck(it); updateBar() }
-            frame.setOnLongClickListener { _ -> openItem(it); true }
+            frame.setOnLongClickListener { _ -> look(it); true }
+            view.setOnClickListener { _ -> look(it) }
             img.setImageBitmap(null)
             ext.text = ""
-            if (it.kind == Kind.FILE) { ext.text = it.name.substringAfterLast('.', "file").uppercase().take(5); return }
-            val key = it.uri.hashCode().toLong() * 31 + it.id
-            thumbs.get(key)?.let { b -> img.setImageBitmap(b); return }
+            val type = Kind.ext(it.name).uppercase().ifEmpty { "FILE" }.take(6)
+            val key = it.uri.toString()
             img.tag = key
+            thumbs.get(key)?.let { b -> img.setImageBitmap(b); return }
+            if (it.kind == Kind.OTHER) { ext.text = type; return }
             lifecycleScope.launch {
-                val b = withContext(Dispatchers.IO) {
-                    try { contentResolver.loadThumbnail(it.uri, Size(240, 240), null) } catch (e: Exception) { null }
-                }
+                val b = twoAtATime.withPermit { if (img.tag == key) withContext(Dispatchers.IO) { face(it) } else null }
                 if (b != null) thumbs.put(key, b)
-                if (img.tag == key) { if (b != null) img.setImageBitmap(b) else ext.text = "?" }
+                if (img.tag == key) { if (b != null) img.setImageBitmap(b) else ext.text = type }
             }
         }
         private fun paintCheck(it: Item) {
             check.text = if (it.checked) "✓" else ""
             check.background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(if (it.checked) YELLOW else Color.argb(140, 0, 0, 0))
-                setStroke(dp(3), Color.WHITE)
+                setColor(if (it.checked) Ui.YELLOW else 0xB0000000.toInt())
+                setStroke(dp(3), Ui.WHITE)
             }
-            frame.foreground = if (it.checked) GradientDrawable().apply { setStroke(dp(4), YELLOW) } else null
+            frame.foreground = if (it.checked) GradientDrawable().apply { setStroke(dp(4), Ui.YELLOW) } else null
         }
     }
 
+    /** The picture on the tile: first page of a document, or the phone's own thumbnail. */
+    private fun face(it: Item): Bitmap? = try {
+        when {
+            it.kind == Kind.DOC -> Pages.face(contentResolver, it, 420)
+            it.id >= 0 -> contentResolver.loadThumbnail(it.uri, Size(240, 240), null)
+            it.kind == Kind.PHOTO -> android.media.ThumbnailUtils.createImageThumbnail(File(it.path!!), Size(240, 240), null)
+            it.kind == Kind.VIDEO -> android.media.ThumbnailUtils.createVideoThumbnail(File(it.path!!), Size(240, 240), null)
+            it.kind == Kind.MUSIC -> android.media.ThumbnailUtils.createAudioThumbnail(File(it.path!!), Size(240, 240), null)
+            else -> null
+        }
+    } catch (e: Exception) { null } catch (e: OutOfMemoryError) { null }
+
+    private fun look(it: Item) { if (Viewer.canShow(it)) Viewer(this, it) { openItem(it) }.show() else openItem(it) }
+
     private fun openItem(it: Item) {
+        if (it.id < 0) { say("Put it back first to open it in another app."); return }
         try {
-            val uri = if (it.kind == Kind.FILE && it.path != null && it.id < 0) return say("Restore it first to open it.") else it.uri
-            val type = contentResolver.getType(uri) ?: "*/*"
-            startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, type).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+            val type = contentResolver.getType(it.uri) ?: "*/*"
+            startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(it.uri, type).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
         } catch (e: Exception) { say("No app can open this.") }
     }
 
     // ---------------- Helpers ----------------
 
-    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    private fun dp(v: Int) = Ui.dp(this, v)
     private fun say(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
-    private fun mb(b: Long) = if (b >= 1_000_000_000) "%.2f GB".format(b / 1e9) else "%.1f MB".format(b / 1e6)
-    private fun round(c: Int) = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(c) }
-
-    private fun text(s: String, size: Float, color: Int = Color.WHITE, bold: Boolean = false) = TextView(this).apply {
-        text = s; textSize = size; setTextColor(color); if (bold) typeface = Typeface.DEFAULT_BOLD
+    private fun mb(b: Long) = when {
+        b >= 1_000_000_000 -> "%.2f GB".format(b / 1e9)
+        b >= 100_000 -> "%.1f MB".format(b / 1e6)
+        else -> "${maxOf(1, b / 1000)} KB"
     }
-
-    private fun bigButton(label: String, color: Int, onClick: () -> Unit) = Button(this).apply {
-        text = label; textSize = 19f; isAllCaps = false; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD
-        background = round(color); gravity = Gravity.CENTER
-        layoutParams = LinearLayout.LayoutParams(-1, dp(68)).apply { setMargins(0, dp(6), 0, dp(6)) }
-        setOnClickListener { onClick() }
-    }
-
-    private fun smallButton(label: String, color: Int, onClick: () -> Unit) = Button(this).apply {
-        text = label; textSize = 15f; isAllCaps = false; setTextColor(Color.WHITE); background = round(color)
-        setPadding(dp(12), 0, dp(12), 0)
-        setOnClickListener { onClick() }
-    }
+    private fun text(s: String, size: Float, color: Int = Ui.WHITE, bold: Boolean = false) = Ui.text(this, s, size, color, bold)
 }

@@ -22,8 +22,14 @@ Run `python3 .github/basic_checks.py` before pushing.
 ## Signing (2026-12-10)
 The release key is encrypted at `signing/release.keystore.enc`. Actions unlocks it with the `SIGNING_PASS` secret. Never commit a keystore or write a password in the code; `.github/security_check.py` fails the build if you do. See SECURITY.md.
 
+## Map
+- `Match.kt` decides how alike two things are (words, pages, songs, levels). `DocText.kt` reads words out of documents. `Pages.kt` draws document pages. `Scanner.kt` finds the groups. `FileMover.kt` does trash, sorted folders and recover. `Viewer.kt` is the full-size view. `Ui.kt` has the Raven's Hub colors and buttons.
+- Page matching limits were set on sample papers in `app/src/test/resources/pages`. Don't loosen them without running `MatchTest`: simple picture matching calls two different court papers 92% alike.
+- `ScreenTest` draws the real screens into `app/build/screens`.
+- No ready-made libraries for PDFs: Raven hasn't agreed to one. Ask first.
+
 ## Done
-- See README / blueprint files.
+- v2.0 (2026-12-27): Raven's Hub look; Exact / Very close / Medium / Loose for every type; buttons for Pictures, Videos, Documents, Music, Other files; first page of each document shown, View button; sort by Newest, Oldest, Name, Biggest; sort copies into numbered folders (Download/PersonalCleaner Copies); Trash can recover or delete forever; Stop button.
 
 ## Next
-- (Raven to fill in)
+- See GAPS.md. The AI assistant isn't in yet.

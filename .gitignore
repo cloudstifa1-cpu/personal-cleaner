@@ -8,3 +8,4 @@ local.properties
 # Signing keys are never committed (encrypted copy lives in signing/)
 *.keystore
 *.jks
+.kotlin/

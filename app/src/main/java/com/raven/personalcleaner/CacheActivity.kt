@@ -6,7 +6,6 @@ import android.app.usage.StorageStatsManager
 import android.content.Intent
 import android.content.pm.ApplicationInfo
 import android.graphics.Color
-import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Bundle
@@ -33,10 +32,10 @@ import kotlinx.coroutines.withContext
 /** "Clean app cache" screen: lists apps by cache size, you tick them, it clears only their cache. */
 class CacheActivity : ComponentActivity() {
 
-    private val YELLOW = Color.parseColor("#FFD54F")
-    private val BLUE = Color.parseColor("#1565C0")
-    private val GREEN = Color.parseColor("#2E7D32")
-    private val PANEL = Color.parseColor("#1A1A1A")
+    private val YELLOW = Ui.YELLOW
+    private val BLUE = Ui.BLUE
+    private val GREEN = Ui.GREEN
+    private val PANEL = Ui.PANEL
 
     private var apps: List<CacheLogic.AppCache> = emptyList()
     private var beforeSizes: Map<String, Long> = emptyMap()
@@ -47,10 +46,10 @@ class CacheActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Color.BLACK) }
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setBackgroundColor(Ui.BG) }
         val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(dp(8), dp(12), dp(8), dp(4)) }
-        top.addView(small("◀ Back", PANEL) { finish() })
-        top.addView(text("Clean app cache", 24f, YELLOW, true).apply { setPadding(dp(12), 0, 0, 0) })
+        top.addView(small("Back", YELLOW) { finish() }, LinearLayout.LayoutParams(dp(84), dp(50)))
+        top.addView(text("Clear app cache", 24f, Color.WHITE, true).apply { setPadding(dp(12), 0, 0, 0) })
         root.addView(top)
         root.addView(text("Only clears CACHE (temporary junk). Your logins, saves and data stay. You pick the apps.", 16f).apply { setPadding(dp(16), dp(4), dp(16), dp(8)) })
         status = text("", 17f, Color.WHITE, true).apply { setPadding(dp(16), 0, dp(16), dp(6)) }
@@ -59,14 +58,11 @@ class CacheActivity : ComponentActivity() {
         root.addView(busy)
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(dp(12), 0, dp(12), dp(6)) }
         row.addView(small("Tick all", BLUE) { apps.forEach { it.checked = true }; refresh() }, LinearLayout.LayoutParams(0, dp(54), 1f).apply { setMargins(0, 0, dp(6), 0) })
-        row.addView(small("Untick all", PANEL) { apps.forEach { it.checked = false }; refresh() }, LinearLayout.LayoutParams(0, dp(54), 1f))
+        row.addView(small("Untick all", Ui.LINE) { apps.forEach { it.checked = false }; refresh() }, LinearLayout.LayoutParams(0, dp(54), 1f))
         root.addView(row)
         val list = RecyclerView(this).apply { layoutManager = LinearLayoutManager(context); adapter = this@CacheActivity.adapter }
         root.addView(list, LinearLayout.LayoutParams(-1, 0, 1f))
-        goBtn = Button(this).apply {
-            textSize = 19f; isAllCaps = false; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD; background = round(GREEN)
-            setOnClickListener { startCleaning() }
-        }
+        goBtn = Ui.solid(this, "", GREEN, 18f) { startCleaning() }
         root.addView(goBtn, LinearLayout.LayoutParams(-1, dp(68)).apply { setMargins(dp(12), dp(6), dp(12), dp(12)) })
         setContentView(root)
         load(showFinished = intent.getBooleanExtra(EXTRA_FINISHED, false))
@@ -174,7 +170,7 @@ class CacheActivity : ComponentActivity() {
         adapter.notifyDataSetChanged()
         val sel = apps.filter { it.checked }
         val size = sel.sumOf { maxOf(it.cacheBytes, 0) }
-        goBtn.text = "🧹 Clear cache for ${sel.size} app(s)" + if (size > 0) " (${CacheLogic.formatBytes(size)})" else ""
+        goBtn.text = "Clear cache for ${sel.size} app(s)" + if (size > 0) " (${CacheLogic.formatBytes(size)})" else ""
     }
 
     inner class AppAdapter : RecyclerView.Adapter<AppVH>() {
@@ -211,7 +207,7 @@ class CacheActivity : ComponentActivity() {
         private fun paint(a: CacheLogic.AppCache) {
             check.text = if (a.checked) "✓" else ""
             check.background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(if (a.checked) YELLOW else PANEL); setStroke(dp(3), Color.WHITE) }
-            box.setBackgroundColor(if (a.checked) Color.parseColor("#2A2410") else Color.BLACK)
+            box.setBackgroundColor(if (a.checked) Color.parseColor("#2A2410") else Ui.BG)
         }
     }
 
@@ -219,14 +215,8 @@ class CacheActivity : ComponentActivity() {
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     private fun say(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
-    private fun round(c: Int) = GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setColor(c) }
-    private fun text(s: String, size: Float, color: Int = Color.WHITE, bold: Boolean = false) = TextView(this).apply {
-        text = s; textSize = size; setTextColor(color); if (bold) typeface = Typeface.DEFAULT_BOLD
-    }
-    private fun small(label: String, color: Int, onClick: () -> Unit) = Button(this).apply {
-        text = label; textSize = 16f; isAllCaps = false; setTextColor(Color.WHITE); background = round(color)
-        setPadding(dp(12), 0, dp(12), 0); setOnClickListener { onClick() }
-    }
+    private fun text(s: String, size: Float, color: Int = Color.WHITE, bold: Boolean = false) = Ui.text(this, s, size, color, bold)
+    private fun small(label: String, color: Int, onClick: () -> Unit) = Ui.tile(this, label, color, 16f, onClick)
 
     companion object { const val EXTRA_FINISHED = "finished" }
 }
