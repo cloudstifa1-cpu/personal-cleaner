@@ -254,11 +254,13 @@ class MainActivity : ComponentActivity() {
         val l = level
         work = lifecycleScope.launch {
             val job = coroutineContext
-            val found = withContext(Dispatchers.IO) {
+            val found = try { withContext(Dispatchers.IO) {
                 val s = Scanner(contentResolver) { msg -> job.ensureActive(); runOnUiThread { busyText.text = msg } }
                 val items = s.load(kind)
                 runOnUiThread { busyText.text = "Found ${items.size} ${kind.label.lowercase()}. Checking…" }
                 s.find(kind, items, l)
+            } } catch (e: kotlinx.coroutines.CancellationException) { throw e } catch (e: Exception) {
+                showMenu(); say("The search hit a problem and stopped. Nothing was changed. (${e.javaClass.simpleName})"); return@launch
             }
             if (found.isEmpty()) { showMenu(); say("No copies found in ${kind.label.lowercase()}.") } else showGroups(found, Mode.FOUND)
         }

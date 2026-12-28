@@ -36,6 +36,8 @@ class Scanner(private val cr: ContentResolver, private val progress: (String) ->
                 "${MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE}," +
                 "${MediaStore.Files.FileColumns.MEDIA_TYPE_AUDIO}," +
                 "${MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO})"
+            // Folders and apps' nameless bits have no type. Documents are picked by their ending instead (.md often has no type).
+            if (kind == Kind.OTHER) sel += " AND ${MediaStore.MediaColumns.MIME_TYPE} IS NOT NULL"
         }
         val out = ArrayList<Item>()
         cr.query(uri, proj.toTypedArray(), sel, null, null)?.use { c ->
@@ -48,6 +50,7 @@ class Scanner(private val cr: ContentResolver, private val progress: (String) ->
                 // Every file lands in exactly one of Documents / Other files.
                 if (kind == Kind.DOC && !Kind.isDoc(name)) continue
                 if (kind == Kind.OTHER && Kind.isDoc(name)) continue
+                if (path != null && java.io.File(path).isDirectory) continue // the phone's list holds folders too
                 out.add(
                     Item(
                         id, ContentUris.withAppendedId(uri, id), name,
@@ -218,23 +221,21 @@ class Scanner(private val cr: ContentResolver, private val progress: (String) ->
 
     private fun open(it: Item): InputStream? = try { cr.openInputStream(it.uri) } catch (e: Exception) { null }
 
-    private fun quickHash(it: Item): String? {
+    private fun quickHash(it: Item): String? = try {
         val md = MessageDigest.getInstance("MD5")
         val buf = ByteArray(64 * 1024)
         open(it)?.use { s ->
             val n = s.read(buf); if (n > 0) md.update(buf, 0, n)
-        } ?: return null
-        return hex(md.digest())
-    }
+        }?.let { hex(md.digest()) }
+    } catch (_: java.io.IOException) { null } // can't be read: never a match
 
-    private fun fullHash(it: Item): String? {
+    private fun fullHash(it: Item): String? = try {
         val md = MessageDigest.getInstance("MD5")
         val buf = ByteArray(64 * 1024)
         open(it)?.use { s ->
             while (true) { val n = s.read(buf); if (n <= 0) break; md.update(buf, 0, n) }
-        } ?: return null
-        return hex(md.digest())
-    }
+        }?.let { hex(md.digest()) }
+    } catch (_: java.io.IOException) { null } // can't be read: never a match
 
     private fun hex(b: ByteArray) = b.joinToString("") { "%02x".format(it) }
 
