@@ -10,6 +10,7 @@
         tools:ignore="ProtectedPermissions" />
     <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"
         tools:ignore="QueryAllPackagesPermission" />
+    <uses-permission android:name="android.permission.KILL_BACKGROUND_PROCESSES" />
     <application
         android:label="Personal Cleaner"
         android:icon="@mipmap/ic_launcher"
@@ -26,8 +27,11 @@
         <activity android:name=".CacheActivity" android:exported="false"
             android:launchMode="singleTop"
             android:configChanges="orientation|screenSize|keyboardHidden" />
+        <activity android:name=".CloseActivity" android:exported="false"
+            android:launchMode="singleTop"
+            android:configChanges="orientation|screenSize|keyboardHidden" />
         <service android:name=".CacheCleanerService" android:exported="false"
-            android:label="Personal Cleaner — cache cleaner"
+            android:label="Personal Cleaner"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter>
                 <action android:name="android.accessibilityservice.AccessibilityService" />

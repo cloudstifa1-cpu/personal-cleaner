@@ -30,6 +30,7 @@ The release key is encrypted at `signing/release.keystore.enc`. Actions unlocks 
 
 ## Done
 - v2.0 (2026-12-27): Raven's Hub look; Exact / Very close / Medium / Loose for every type; buttons for Pictures, Videos, Documents, Music, Other files; first page of each document shown, View button; sort by Newest, Oldest, Name, Biggest; sort copies into numbered folders (Download/PersonalCleaner Copies); Trash can recover or delete forever; Stop button.
+- v2.1 (2026-12-27): Close all apps (`CloseActivity.kt`, rules in `CloseLogic.kt`, pressing in `CacheCleanerService.kt`): force stops every ticked app, Google's too; unticked ones are remembered. Not yet tried on a real phone.
 
 ## Next
 - See GAPS.md. The AI assistant isn't in yet.

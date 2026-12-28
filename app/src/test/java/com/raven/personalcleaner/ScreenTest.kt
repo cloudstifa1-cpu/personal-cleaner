@@ -50,7 +50,7 @@ class ScreenTest {
 
     @Test fun menuHasAButtonForEachTypeAndLevel() {
         val w = words()
-        listOf("Pictures", "Videos", "Documents", "Music", "Other files", "Sorted copies", "Trash", "Clear app cache", "Exact", "Very close", "Medium", "Loose")
+        listOf("Pictures", "Videos", "Documents", "Music", "Other files", "Sorted copies", "Trash", "Clear app cache", "Close all apps", "Exact", "Very close", "Medium", "Loose")
             .forEach { assertTrue(it, it in w) }
         shot("menu")
         tap("Loose"); assertTrue(Level.LOOSE.hint in words())
@@ -87,5 +87,33 @@ class ScreenTest {
         val c = Robolectric.buildActivity(CacheActivity::class.java).setup().get(); settle()
         assertTrue(all(c.window.decorView).filterIsInstance<TextView>().any { it.text == "Clear app cache" })
         shot("cache", c.window.decorView)
+    }
+
+    private fun install(pkg: String, label: String, icon: Boolean = true, stopped: Boolean = false) {
+        val pm = shadowOf(act.packageManager)
+        pm.installPackage(android.content.pm.PackageInfo().apply {
+            packageName = pkg
+            applicationInfo = android.content.pm.ApplicationInfo().apply { packageName = pkg; name = label; nonLocalizedLabel = label; enabled = true; flags = if (stopped) android.content.pm.ApplicationInfo.FLAG_STOPPED else 0 }
+        })
+        if (icon) {
+            val c = android.content.ComponentName(pkg, "$pkg.Main")
+            pm.addActivityIfNotPresent(c)
+            pm.addIntentFilterForActivity(c, android.content.IntentFilter(android.content.Intent.ACTION_MAIN).apply { addCategory(android.content.Intent.CATEGORY_LAUNCHER) })
+        }
+    }
+
+    @Test fun closeAppsListsOpenAppsAndRemembersWhatToLeave() {
+        install("com.android.chrome", "Chrome"); install("com.google.android.youtube", "YouTube"); install("com.google.android.apps.wellbeing", "Digital Wellbeing", icon = false)
+        install("com.game.fun", "Fun Game"); install("com.old.closed", "Closed One", stopped = true); install("com.google.android.gms", "Google Play services"); install("com.hidden.helper", "Helper", icon = false)
+        val c = Robolectric.buildActivity(CloseActivity::class.java).setup().get(); settle()
+        shot("close", c.window.decorView)
+        fun w() = all(c.window.decorView).filterIsInstance<TextView>().map { it.text.toString() }
+        listOf("Chrome", "YouTube", "Digital Wellbeing", "Fun Game").forEach { assertTrue("$it in ${w()}", it in w()) }
+        listOf("Closed One", "Google Play services", "Helper", "Personal Cleaner").forEach { assertFalse(it, it in w()) }
+        assertTrue("${w()}", "Close 4 app(s)" in w())
+        all(c.window.decorView).filterIsInstance<TextView>().first { it.text == "Google only" }.performClick(); settle()
+        assertTrue("Close 3 app(s)" in w())
+        val again = Robolectric.buildActivity(CloseActivity::class.java).setup().get(); settle()
+        assertTrue(all(again.window.decorView).filterIsInstance<TextView>().any { it.text.toString() == "Close 3 app(s)" })
     }
 }

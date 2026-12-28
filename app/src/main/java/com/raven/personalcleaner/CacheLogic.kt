@@ -70,10 +70,10 @@ object CacheLogic {
     fun worthListing(a: AppCache, self: String): Boolean = a.pkg != self && a.cacheBytes != 0L
 }
 
-/** Tracks one "clean these apps" run. Pure Kotlin so it can be tested. */
-class CacheJob(packages: List<String>, private val perAppTimeoutMs: Long = 10_000, private val awayLimitMs: Long = 4_000) {
+/** Tracks one "clean these apps" or "close these apps" ([close]) run. Pure Kotlin so it can be tested. */
+class CacheJob(packages: List<String>, private val perAppTimeoutMs: Long = 10_000, private val awayLimitMs: Long = 4_000, val close: Boolean = false) {
 
-    enum class Step { OPEN_APP_INFO, FIND_STORAGE, FIND_CLEAR, NEXT, FINISHED }
+    enum class Step { OPEN_APP_INFO, FIND_STORAGE, FIND_CLEAR, FIND_STOP, CONFIRM_STOP, NEXT, FINISHED }
 
     private val queue = ArrayDeque(packages)
     var current: String? = null; private set
@@ -95,7 +95,8 @@ class CacheJob(packages: List<String>, private val perAppTimeoutMs: Long = 10_00
         return current
     }
 
-    fun opened(now: Long) { step = Step.FIND_STORAGE; stepStart = now }
+    fun opened(now: Long) { step = if (close) Step.FIND_STOP else Step.FIND_STORAGE; stepStart = now }
+    fun stopClicked(now: Long) { step = Step.CONFIRM_STOP; stepStart = now }
     fun storageClicked(now: Long) { step = Step.FIND_CLEAR; stepStart = now }
 
     fun appDone(success: Boolean) {

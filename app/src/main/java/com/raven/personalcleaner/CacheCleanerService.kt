@@ -14,6 +14,7 @@ import android.view.accessibility.AccessibilityNodeInfo
  * Presses "Storage & cache" → "Clear cache" in Android Settings for the apps YOU picked.
  * It does nothing at all unless a cleaning run was started from the Personal Cleaner app,
  * it only acts inside the Settings app, and it never presses "Clear storage".
+ * For "Close all apps" it presses "Force stop" and its OK instead, and nothing else.
  */
 class CacheCleanerService : AccessibilityService() {
 
@@ -27,8 +28,8 @@ class CacheCleanerService : AccessibilityService() {
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {}
     override fun onInterrupt() {}
 
-    fun start(packages: List<String>) {
-        job = CacheJob(packages)
+    fun start(packages: List<String>, close: Boolean = false) {
+        job = CacheJob(packages, close = close)
         handler.removeCallbacks(tick)
         openNext()
         handler.postDelayed(tick, 900)
@@ -66,6 +67,16 @@ class CacheCleanerService : AccessibilityService() {
                     val ok = if (n.isEnabled) clickUp(n) else true // greyed out = nothing to clear
                     if (ok) { j.appDone(true); handler.postDelayed({ openNext() }, 500) }
                 } else scrollDown(root)
+            }
+            CacheJob.Step.FIND_STOP -> {
+                val n = findNode(root!!) { CloseLogic.isForceStop(it) }
+                if (n == null) scrollDown(root)
+                else if (!n.isEnabled) { j.appDone(true); openNext() }      // greyed out = already closed, or Android won't allow it
+                else if (clickUp(n)) j.stopClicked(now)
+            }
+            CacheJob.Step.CONFIRM_STOP -> {
+                val yes = root!!.findAccessibilityNodeInfosByViewId("android:id/button1").firstOrNull { CloseLogic.isConfirm(it.viewIdResourceName, it.text) }
+                if (yes != null && clickUp(yes)) { j.appDone(true); handler.postDelayed({ openNext() }, 600) }
             }
             else -> {}
         }
@@ -106,10 +117,10 @@ class CacheCleanerService : AccessibilityService() {
         handler.removeCallbacks(tick)
         val j = job ?: return
         job = null
-        lastResult = j
+        if (j.close) lastClose = j else lastResult = j
         performGlobalAction(GLOBAL_ACTION_BACK)
         try {
-            startActivity(Intent(this, CacheActivity::class.java)
+            startActivity(Intent(this, if (j.close) CloseActivity::class.java else CacheActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
                 .putExtra(CacheActivity.EXTRA_FINISHED, true))
         } catch (_: Exception) {}
@@ -119,6 +130,7 @@ class CacheCleanerService : AccessibilityService() {
         var instance: CacheCleanerService? = null; private set
         var job: CacheJob? = null; private set
         var lastResult: CacheJob? = null
+        var lastClose: CacheJob? = null
         var onProgress: ((CacheJob) -> Unit)? = null
     }
 }

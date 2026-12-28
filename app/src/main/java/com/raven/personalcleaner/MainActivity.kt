@@ -127,7 +127,8 @@ class MainActivity : ComponentActivity() {
         menu.addView(pairRow(listOf(
             Ui.tile(this, "Sorted copies", Ui.PURPLE, 18f) { openSorted() },
             Ui.tile(this, "Trash", Ui.ORANGE, 18f) { openTrash() })))
-        menu.addView(pairRow(listOf(Ui.tile(this, "Clear app cache", Ui.GREEN, 18f) { startActivity(Intent(this, CacheActivity::class.java)) })))
+        menu.addView(pairRow(listOf(Ui.tile(this, "Clear app cache", Ui.GREEN, 18f) { startActivity(Intent(this, CacheActivity::class.java)) },
+            Ui.tile(this, "Close all apps", Ui.BLUE, 18f) { startActivity(Intent(this, CloseActivity::class.java)) })))
         menuPanel = ScrollView(this).apply { addView(menu) }
         root.addView(menuPanel, LinearLayout.LayoutParams(-1, 0, 1f))
 
@@ -190,6 +191,7 @@ class MainActivity : ComponentActivity() {
     private fun section(s: String, color: Int) = text(s, 19f, color, bold = true).apply { setPadding(0, dp(20), 0, dp(8)) }
 
     private fun pairRow(btns: List<View>) = LinearLayout(this).apply {
+        isBaselineAligned = false
         btns.forEachIndexed { i, b ->
             addView(b, LinearLayout.LayoutParams(0, dp(64), 1f).apply { setMargins(if (i > 0) dp(8) else 0, 0, 0, dp(8)) })
         }
